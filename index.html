@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>CRS 1 – Multiplayer Racing</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#101827;color:white;font:700 16px system-ui}
+canvas{display:block}#panel{position:fixed;inset:0;background:linear-gradient(135deg,#071323ee,#111b30dd);display:flex;align-items:center;justify-content:center;padding:18px}
+.card{width:min(440px,100%);background:#101c31f2;border:1px solid #268bff;border-radius:20px;padding:22px;box-shadow:0 0 35px #087bff55;text-align:center}
+h1{font-size:42px;margin:0;color:#ffd21f;text-shadow:0 0 18px #267dff}h1 span{color:#ff4747}
+input,button{font:inherit;border:0;border-radius:11px;padding:12px;margin:5px}
+input{width:100%;background:#fff;color:#111}
+button{background:#1769c2;color:white;cursor:pointer}button.primary{background:#ffd21f;color:#111;font-size:21px;padding:14px 28px}
+#status{min-height:42px;color:#b9d8ff;font-size:14px}#hud{position:fixed;top:12px;right:12px;text-align:right;text-shadow:0 2px 4px #000;font-size:18px;pointer-events:none}
+#roombar{position:fixed;top:12px;left:12px;background:#071323bb;padding:9px 12px;border-radius:10px}
+.pad{position:fixed;bottom:18px;display:flex;gap:10px}.pad button{width:68px;height:68px;background:#071323bb;border:1px solid #fff8;font-size:25px;touch-action:none}
+#left{left:12px}#right{right:12px}#leave{position:fixed;right:12px;top:58px}
+#players{font-size:13px;color:#b9d8ff;min-height:20px}
+</style>
+</head>
+<body>
+<div id="panel"><div class="card">
+<h1>CRS <span>1</span></h1><div>CAR RACING SIMULATOR</div>
+<p><input id="username" maxlength="12" placeholder="Driver name" value="Driver"></p>
+<p><button id="create" class="primary">CREATE ROOM</button></p>
+<p><input id="roomcode" maxlength="6" placeholder="Enter room code"></p>
+<p><button id="join">JOIN ROOM</button></p>
+<p><input id="server" placeholder="WebSocket server URL (wss://...)" /></p>
+<div id="status">Enter your hosted server URL, then create a room or join a friend's room.</div>
+<div id="players"></div>
+</div></div>
+<div id="roombar" hidden>ROOM: <b id="roomlabel"></b></div>
+<button id="leave" hidden>Leave race</button>
+<div id="hud" hidden><div id="speed">0 km/h</div><div id="position"></div></div>
+<div class="pad" id="left" hidden><button data-key="left">◀</button><button data-key="right">▶</button></div>
+<div class="pad" id="right" hidden><button data-key="brake">▼</button><button data-key="gas">▲</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x8fd0e8);scene.fog=new THREE.Fog(0x8fd0e8,90,320);
+const camera=new THREE.PerspectiveCamera(68,innerWidth/innerHeight,.1,500);
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.setSize(innerWidth,innerHeight);document.body.prepend(renderer.domElement);
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+scene.add(new THREE.HemisphereLight(0xffffff,0x426044,1.2));
+const sun=new THREE.DirectionalLight(0xffffff,1.1);sun.position.set(30,70,20);scene.add(sun);
+function mat(c){return new THREE.MeshStandardMaterial({color:c,roughness:.65})}
+function box(w,h,d,c,x,y,z,parent=scene){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat(c));m.position.set(x,y,z);parent.add(m);return m}
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(700,700),mat(0x4d963f));ground.rotation.x=-Math.PI/2;ground.position.y=-.1;scene.add(ground);
+const road=new THREE.Mesh(new THREE.RingGeometry(42,58,100),mat(0x454950));road.rotation.x=-Math.PI/2;road.position.y=.02;scene.add(road);
+const line=new THREE.Mesh(new THREE.RingGeometry(41,42,100),mat(0xffffff));line.rotation.x=-Math.PI/2;line.position.y=.04;scene.add(line);
+for(let i=0;i<80;i++){let a=i/80*Math.PI*2,r=68+(i%4)*8;let x=Math.cos(a)*r,z=Math.sin(a)*r;let trunk=new THREE.Mesh(new THREE.CylinderGeometry(.6,.8,4,6),mat(0x69482e));trunk.position.set(x,2,z);scene.add(trunk);let crown=new THREE.Mesh(new THREE.ConeGeometry(3.5,9,6),mat(0x1b6737));crown.position.set(x,7,z);scene.add(crown)}
+function makeCar(color){const g=new THREE.Group();box(2.2,.7,4,color,0,.75,0,g);box(1.5,.75,1.8,0x182536,0,1.35,-.2,g);for(const x of[-1.15,1.15])for(const z of[-1.25,1.25]){let w=new THREE.Mesh(new THREE.CylinderGeometry(.48,.48,.35,12),mat(0x111111));w.rotation.z=Math.PI/2;w.position.set(x,.45,z);g.add(w)}scene.add(g);return g}
+const palette=[0xff3434,0x278cff,0xffd21f,0x36d17b,0xb45cff,0xffffff];
+const me=makeCar(palette[Math.floor(Math.random()*palette.length)]);const others=new Map();
+let angle=0,speed=0,steer=0,keys={},socket=null,room='',myId='',joined=false,lastSend=0;
+const status=t=>$('status').textContent=t;
+function connect(){return new Promise((resolve,reject)=>{
+ const url=$('server').value.trim();if(!url)return reject(Error('Enter the hosted WebSocket URL first.'));
+ try{socket=new WebSocket(url)}catch(e){reject(e);return}
+ socket.onopen=()=>resolve();socket.onerror=()=>reject(Error('Could not connect to server. Check the URL and server status.'));
+ socket.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch{return}
+  if(m.type==='joined'){room=m.room;myId=m.id;joined=true;showGame();status('Connected to room '+room)}
+  if(m.type==='error')status(m.message);
+  if(m.type==='state'){for(const p of m.players){if(p.id===myId)continue;let c=others.get(p.id);if(!c){c=makeCar(p.color||0x44ccff);others.set(p.id,c)}c.visible=true;c.position.lerp(new THREE.Vector3(p.x,0,p.z),.45);c.rotation.y=p.angle}}
+  if(m.type==='left'){const c=others.get(m.id);if(c){scene.remove(c);others.delete(m.id)}}
+  if(m.type==='players')$('players').textContent='Drivers online: '+m.names.join(', ');
+ };
+})}
+async function enter(mode){try{status('Connecting…');await connect();socket.send(JSON.stringify({type:mode,name:$('username').value.trim().slice(0,12)||'Driver',room:$('roomcode').value.trim().toUpperCase()}));}catch(e){status(e.message)}}
+$('create').onclick=()=>enter('create');$('join').onclick=()=>enter('join');
+function showGame(){$('panel').style.display='none';$('roombar').hidden=false;$('roomlabel').textContent=room;$('leave').hidden=false;$('hud').hidden=false;$('left').hidden=false;$('right').hidden=false}
+function leave(){if(socket)socket.close();socket=null;joined=false;room='';others.forEach(c=>scene.remove(c));others.clear();$('panel').style.display='flex';$('roombar').hidden=true;$('leave').hidden=true;$('hud').hidden=true;$('left').hidden=true;$('right').hidden=true;speed=0}
+$('leave').onclick=leave;
+document.querySelectorAll('[data-key]').forEach(b=>{b.onpointerdown=e=>{e.preventDefault();keys[b.dataset.key]=1;b.setPointerCapture(e.pointerId)};b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>keys[b.dataset.key]=0});
+const keymap={ArrowLeft:'left',a:'left',ArrowRight:'right',d:'right',ArrowUp:'gas',w:'gas',ArrowDown:'brake',s:'brake'};
+addEventListener('keydown',e=>{if(keymap[e.key]){keys[keymap[e.key]]=1;e.preventDefault()}});addEventListener('keyup',e=>{if(keymap[e.key])keys[keymap[e.key]]=0});
+function animate(now){requestAnimationFrame(animate);const dt=Math.min((now-(animate.last||now))/1000,.04);animate.last=now;
+ if(joined){const turn=(keys.right?1:0)-(keys.left?1:0);speed+=(keys.gas?27:0);speed-=(keys.brake?55:0);speed*=Math.pow(.985,dt*60);speed=Math.max(0,Math.min(speed,38));angle+=turn*dt*(.8+speed*.035);me.position.x+=Math.sin(angle)*speed*dt;me.position.z+=Math.cos(angle)*speed*dt;me.rotation.y=angle;
+  const r=Math.hypot(me.position.x,me.position.z);if(r>75){me.position.x*=.99;me.position.z*=.99}
+  camera.position.lerp(new THREE.Vector3(me.position.x-Math.sin(angle)*10,6,me.position.z-Math.cos(angle)*10),.12);camera.lookAt(me.position.x,1,me.position.z);
+  $('speed').textContent=Math.round(speed*3.6)+' km/h';
+  if(socket&&socket.readyState===1&&now-lastSend>50){lastSend=now;socket.send(JSON.stringify({type:'state',x:me.position.x,z:me.position.z,angle,color:me.children[0]?.material?.color?.getHex()||palette[0]}))}
+ }else{camera.position.set(Math.sin(now*.0002)*105,65,Math.cos(now*.0002)*105);camera.lookAt(0,0,0)}
+ renderer.render(scene,camera)}
+requestAnimationFrame(animate);
+</script>
+</body></html>
